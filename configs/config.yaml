@@ -1,0 +1,81 @@
+# 日志配置
+logging:
+  name: 'stock_prediction'
+  log_dir: './logs'
+  level: 'INFO'  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  mode: 0  # 0: 文件+终端, 1: 仅终端, 2: 仅文件
+
+
+# 数据获取配置
+data:
+  source: "mixed" # 可选: "api" | "local" | "mixed"。mixed策略为：本地有则读取，无则从API获取并保存。
+  tushare_token: "24af31ac5957f92c53bb1c6b13d95d7fab1e2bb7a50aee52d62e3344" # 替换为在Tushare官网获取的API Token
+  start_date: "20250101"
+  end_date: "20250918"
+  cache_dir: "./data" # 缓存根目录
+  # 新增原始数据（raw）和处理后数据（processed）的目录配置
+  raw_data_dir: "./data/raw"    # 原始数据存放目录
+  processed_data_dir: "./data/processed" # 处理后的数据存放目录
+
+# 特征工程配置
+features:
+  technical_indicators:
+    # 量比配置
+    volume_ratio:
+      enabled: true        # 是否启用量比指标
+      window: 5            # 量比计算窗口周期
+
+    # RSI配置
+    rsi:
+      enabled: true        # 是否启用RSI指标
+      period: 14           # RSI计算周期
+
+    # MACD配置
+    macd:
+      enabled: true        # 是否启用MACD指标
+      fast_period: 12      # MACD快线周期
+      slow_period: 26      # MACD慢线周期
+      signal_period: 9     # MACD信号线周期
+
+    # KDJ配置
+    kdj:
+      enabled: true        # 是否启用KDJ指标
+      period: 9           # KDJ计算周期（RSV）
+      smooth1: 3          # K值平滑参数
+      smooth2: 3          # D值平滑参数
+      # KDJ的三个子项单独控制
+      k_enabled: true     # 是否使用K值
+      d_enabled: true     # 是否使用D值
+      j_enabled: true     # 是否使用J值
+
+
+  window_sizes: [5, 10, 20]
+  target:
+    threshold: 0.05  # 5%涨幅阈值
+    prediction_day: 12  # 预测第12天
+
+# 模型配置
+model:
+  type: "lightgbm"
+  params:
+    boosting_type: "gbdt"
+    objective: "binary"
+    num_leaves: 31
+    learning_rate: 0.05
+    feature_fraction: 0.8
+    bagging_fraction: 0.8
+    bagging_freq: 5
+  training:
+    # 按时间划分数据集
+    # 假设数据是按时间顺序的，前70%为训练集，中间15%为验证集，后15%为测试集
+    # 模型和股票最近10天的数据
+    window_size: 10
+    train_ratio: 0.7
+    val_ratio: 0.15
+    test_ratio: 0.15
+    early_stopping_rounds: 50
+
+# 推理配置
+inference:
+  top_k: 5  # 输出前5只股票
+  min_confidence: 0.6  # 最低置信度阈值
