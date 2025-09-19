@@ -10,6 +10,7 @@ import tushare as ts
 from typing import Optional, List, Tuple
 import time
 from typing import Optional, Any
+import re  # 确保导入re模块
 
 logger = setup_logger('DataManager')
 
@@ -18,17 +19,80 @@ class DataManager:
 
     def __init__(self):
         self.raw_data_dir = config.get('data.raw_data_dir')
+        os.makedirs(self.raw_data_dir, exist_ok=True)
         self.processed_data_dir = config.get('data.processed_data_dir')
+        os.makedirs(self.processed_data_dir, exist_ok=True)
         self.data_source_mode = config.get('data.source')  # 获取配置的模式
         self.ts_token = config.get('data.tushare_token')
-        # self.ts_token = 'a67ed070a5f49dca280941bfde26e3c7cb219a5910998f4145cad49a'
+        self._st_stock_cache = None  # 新增：缓存ST股票列表
+        self._cache_time = None      # 新增：缓存时间
+        self.cache_dir = config.get('data.cache_dir', './data/cache')  # 新增：缓存目录
+        os.makedirs(self.cache_dir, exist_ok=True)  # 确保缓存目录存在
+        self.cache_ttl = config.get('data.cache_ttl', 36000)  # 缓存有效期，默认1小时 (秒)
         # 初始化Tushare Pro接口
         ts.set_token(self.ts_token)
         self.pro = ts.pro_api()
 
-        # 确保目录存在
-        os.makedirs(self.raw_data_dir, exist_ok=True)
-        os.makedirs(self.processed_data_dir, exist_ok=True)
+    def _get_cache_key(self, stock_code: str, start_date: str, end_date: str) -> str:
+        """生成缓存键：基于股票代码和时间范围"""
+        return f"raw_{stock_code}_{start_date}_{end_date}"
+
+    def _get_cache_path(self, cache_key: str) -> str:
+        """生成缓存文件的完整路径"""
+        return os.path.join(self.cache_dir, f"{cache_key}.pkl")
+
+    def _load_from_cache(self, cache_key: str) -> Optional[Any]:
+        """
+        从缓存中加载数据，并检查是否在有效期内。
+
+        Returns:
+            如果缓存存在且未过期，返回缓存数据；否则返回None。
+        """
+        cache_file = self._get_cache_path(cache_key)
+        if not os.path.exists(cache_file):
+            return None
+
+        try:
+            with open(cache_file, 'rb') as f:
+                cached_data = pickle.load(f)
+
+            # 检查缓存数据格式是否为 (data, timestamp)
+            if isinstance(cached_data, tuple) and len(cached_data) == 2:
+                data, timestamp = cached_data
+                current_time = time.time()
+                # 检查缓存是否在有效期内
+                if current_time - timestamp < self.cache_ttl:
+                    logger.debug(f"缓存命中且有效: {cache_key}")
+                    return data
+                else:
+                    logger.debug(f"缓存已过期: {cache_key}")
+                    os.remove(cache_file)  # 删除过期缓存文件
+                    return None
+            else:
+                # 处理旧的缓存格式（没有时间戳）
+                logger.warning(f"缓存格式已过时: {cache_key}")
+                return None
+
+        except Exception as e:
+            logger.error(f"从缓存 {cache_file} 读取数据失败: {e}")
+            return None
+
+    def _save_to_cache(self, cache_key: str, data: Any) -> bool:
+        """
+        保存数据到缓存，并添加时间戳。
+        """
+        cache_file = self._get_cache_path(cache_key)
+        try:
+            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+            # 保存数据和时间戳
+            cached_data = (data, time.time())
+            with open(cache_file, 'wb') as f:
+                pickle.dump(cached_data, f)
+            logger.debug(f"数据已保存到缓存（带时间戳）: {cache_key}")
+            return True
+        except Exception as e:
+            logger.error(f"保存数据到缓存 {cache_file} 失败: {e}")
+            return False
 
     def _get_raw_file_path(self, stock_code: str) -> str:
         """生成原始数据文件的存储路径。"""
@@ -37,6 +101,63 @@ class DataManager:
     def _get_processed_file_path(self, stock_code: str) -> str:
         """生成处理后的数据文件的存储路径。"""
         return os.path.join(self.processed_data_dir, f"{stock_code}.pkl")
+
+    def _get_st_stocks(self, start_date: str, end_date: str) -> set[str]:
+        """
+        获取在指定时间范围内处于ST状态的股票代码集合。
+        使用缓存机制避免频繁调用API。
+
+        Args:
+            start_date (str): 开始日期，格式YYYYMMDD
+            end_date (str): 结束日期，格式YYYYMMDD
+
+        Returns:
+            Set[str]: ST股票代码集合
+        """
+        # 创建基于时间范围的唯一缓存键
+        cache_key = f"st_stocks_{start_date}_{end_date}"
+
+        # 尝试从缓存加载（现在会检查有效期）
+        cached_data = self._load_from_cache(cache_key)
+        if cached_data is not None:
+            logger.info(f"[ST过滤] 从缓存加载ST股票列表（在有效期内）")
+            return cached_data
+
+        logger.info(f"[ST过滤] 获取时间范围 {start_date} 至 {end_date} 内的ST股票列表")
+        st_stocks = set()
+
+        try:
+            # 一次性获取所有股票在指定时间范围内的名称变更记录
+            df_all_changes = self.pro.namechange(
+                start_date=start_date,
+                end_date=end_date,
+                fields='ts_code,name,start_date,end_date,change_reason'
+            )
+
+            if df_all_changes is None or df_all_changes.empty:
+                logger.warning("[ST过滤] 未获取到名称变更记录")
+                return st_stocks
+
+            # 筛选出ST相关的变更记录
+            st_patterns = ['ST', '*ST', 'SST']
+            escaped_patterns = [re.escape(pattern) for pattern in st_patterns]
+            st_conditions = df_all_changes['change_reason'].str.contains('|'.join(escaped_patterns), na=False)
+            st_df = df_all_changes[st_conditions]
+
+            if not st_df.empty:
+                # 提取所有ST股票的代码
+                st_stocks = set(st_df['ts_code'].unique())
+                logger.info(f"[ST过滤] 发现 {len(st_stocks)} 只ST/*ST股票")
+            else:
+                logger.info("[ST过滤] 未发现ST/*ST股票")
+
+            # 保存到缓存（现在会附带时间戳）
+            self._save_to_cache(cache_key, st_stocks)
+
+        except Exception as e:
+            logger.error(f"[ST过滤] 获取ST股票列表时发生错误: {e}")
+
+        return st_stocks
 
     def _fetch_from_tushare(self, stock_code: str, start_date: str, end_date: str) -> Optional[pd.DataFrame]:
         """
@@ -48,27 +169,43 @@ class DataManager:
 
         try:
             # 注意频率限制，适当延迟
-            time.sleep(0.2)  # 根据你的Tushare积分等级调整延迟时间
+            # time.sleep(0.2)  # 根据你的Tushare积分等级调整延迟时间
 
             # 1. 获取日线行情数据
-            df_daily = self.pro.daily(ts_code=stock_code, start_date=start_date, end_date=end_date)
-            # df_daily = self.pro.daily(ts_code='000001.SZ', start_date='20240901', end_date='20240918')
+            df_daily = self.pro.daily(
+                ts_code=stock_code,
+                start_date=start_date,
+                end_date=end_date,
+                fields='ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount'
+            )
             logger.debug(f"Tushare API返回的日线数据形状: {df_daily.shape}")  # 直接打印DataFrame的形状
-            if df_daily.empty:
+            if df_daily is None or df_daily.empty:
                 logger.warning(f"从Tushare获取的 {stock_code} 日线数据为空。")
                 return None
 
-            # 2. 获取复权因子
-            df_adj = self.pro.adj_factor(ts_code=stock_code, start_date=start_date, end_date=end_date)
-            logger.debug(f"Tushare API返回的复权因子数据形状: {df_adj.shape}")  # 打印复权因子DataFrame的形状
-            # 3. 合并数据
-            if not df_adj.empty:
-                # 合并行情数据和复权因子数据
-                df_merged = pd.merge(df_daily, df_adj, on=['ts_code', 'trade_date'], how='left')
+            # 2. 获取每日指标数据（包含换手率、市盈率、市净率等）
+            df_daily_basic = self.pro.daily_basic(
+                ts_code=stock_code,
+                start_date=start_date,
+                end_date=end_date,
+                fields='ts_code,trade_date,turnover_rate,turnover_rate_f,volume_ratio,pe,pe_ttm,pb,ps,ps_ttm,dv_ratio,dv_ttm,total_share,float_share,free_share,total_mv,circ_mv'
+            )
+
+            # 3. 合并数据（基于股票代码和交易日期）
+            if df_daily_basic is not None and not df_daily_basic.empty:
+                # 合并行情数据和每日指标数据
+                df_merged = pd.merge(df_daily, df_daily_basic, on=['ts_code', 'trade_date'], how='left')
+                logger.debug(f"成功合并股票 {stock_code} 的行情数据和指标数据")
             else:
-                logger.warning(f"股票 {stock_code} 的复权因子数据为空，仅使用原始行情数据。")
+                logger.warning(f"股票 {stock_code} 的每日指标数据为空，仅使用行情数据。")
                 df_merged = df_daily.copy()
-                df_merged['adj_factor'] = 1.0  # 没有复权因子时默认为1
+                # 为缺失的指标列填充空值，保持数据结构一致
+                indicator_cols = ['turnover_rate', 'turnover_rate_f', 'volume_ratio', 'pe', 'pe_ttm', 'pb', 'ps',
+                                  'ps_ttm',
+                                  'dv_ratio', 'dv_ttm', 'total_share', 'float_share', 'free_share', 'total_mv',
+                                  'circ_mv']
+                for col in indicator_cols:
+                    df_merged[col] = None
 
             logger.debug(f"成功从Tushare获取股票 {stock_code} 的数据，共 {len(df_merged)} 行。")
             return df_merged
@@ -104,13 +241,36 @@ class DataManager:
 
     def get_raw_stock_data(self, stock_code: str, start_date: str, end_date: str) -> Optional[pd.DataFrame]:
         """
-        智能获取单只股票的原始数据。
-        根据配置的策略决定数据来源。
+        智能获取单只股票的原始数据，使用缓存机制并过滤ST股票。
+
+        策略：
+        1. 检查是否为ST股票，如果是则跳过
+        2. 检查缓存中是否有有效数据
+        3. 根据配置策略决定数据来源（本地文件或API）
+        4. 将API获取的数据保存到缓存
         """
+        # 1. 先检查是否为ST股票
+        st_stocks = self._get_st_stocks(start_date, end_date)
+        if stock_code in st_stocks:
+            logger.warning(f"股票 {stock_code} 在时间范围 {start_date}-{end_date} 内处于ST状态，跳过获取")
+            return None
+
+        # 生成缓存键
+        cache_key = self._get_cache_key(stock_code, start_date, end_date)
+
+        # 2. 检查缓存中是否有有效数据
+        cached_data = self._load_from_cache(cache_key)
+        if cached_data is not None:
+            logger.info(f"从缓存加载股票 {stock_code} 的数据")
+            return cached_data
+
+        # 3. 根据配置策略获取数据
         # 策略1: 如果配置为只使用本地数据，则尝试从本地加载
         if self.data_source_mode.lower() == 'local':
             local_data = self._load_raw_data(stock_code)
             if local_data is not None:
+                # 保存到缓存以供后续使用
+                self._save_to_cache(cache_key, local_data)
                 return local_data
             else:
                 logger.warning(f"配置为仅使用本地数据，但未找到股票 {stock_code} 的本地数据文件。")
@@ -119,16 +279,17 @@ class DataManager:
         # 策略2: 如果配置为混合模式（mixed），先检查本地是否存在
         local_data = self._load_raw_data(stock_code)
         if local_data is not None:
-            # 这里可以添加更复杂的逻辑，例如检查本地数据的时间范围是否满足需求
-            # 简单起见，我们假设本地数据一旦存在就是可用的
+            # 保存到缓存以供后续使用
+            self._save_to_cache(cache_key, local_data)
             return local_data
 
         # 策略3: 本地不存在或配置为API优先，则从Tushare获取
         if self.data_source_mode.lower() in ['api', 'mixed']:
             api_data = self._fetch_from_tushare(stock_code, start_date, end_date)
             if api_data is not None:
-                # 获取成功后，保存到本地以供后续使用
+                # 获取成功后，保存到本地原始数据文件和缓存
                 self._save_raw_data(stock_code, api_data)
+                self._save_to_cache(cache_key, api_data)
             return api_data
 
         # 如果所有策略都失败
@@ -192,35 +353,6 @@ class DataManager:
 
         logger.error(f"无法获取股票列表。当前模式 '{self.data_source_mode}' 不受支持。")
         return None
-
-    def _load_from_cache(self, key: str) -> Optional[Any]:
-        """从缓存中加载数据（示例实现，需完善）"""
-        # 这里可以实现从文件、数据库等缓存中读取数据的逻辑
-        # 例如，从一个特定的 stock_list.pkl 文件中读取
-        cache_file = os.path.join(self.raw_data_dir, f"{key}.pkl")
-        if os.path.exists(cache_file):
-            try:
-                with open(cache_file, 'rb') as f:
-                    data = pickle.load(f)
-                logger.debug(f"从缓存加载数据: {key}")
-                return data
-            except Exception as e:
-                logger.error(f"从缓存 {cache_file} 读取数据失败: {e}")
-        return None
-
-    def _save_to_cache(self, key: str, data: Any) -> bool:
-        """保存数据到缓存（示例实现，需完善）"""
-        # 这里可以实现将数据保存到文件、数据库等缓存的逻辑
-        cache_file = os.path.join(self.raw_data_dir, f"{key}.pkl")
-        try:
-            os.makedirs(os.path.dirname(cache_file), exist_ok=True)
-            with open(cache_file, 'wb') as f:
-                pickle.dump(data, f)
-            logger.debug(f"数据已保存到缓存: {key}")
-            return True
-        except Exception as e:
-            logger.error(f"保存数据到缓存 {cache_file} 失败: {e}")
-            return False
 
 
 # 创建全局数据管理器实例

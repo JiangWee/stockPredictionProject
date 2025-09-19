@@ -52,6 +52,17 @@ def create_dataset(stock_data, window_size=10):
         indicators_to_extract.append(('d', 'KDJ_D'))
     if config.get('features.technical_indicators.kdj.j_enabled', True):
         indicators_to_extract.append(('j', 'KDJ_J'))
+    if config.get('features.technical_indicators.turnover_rate.enabled', True):  # 新增换手率
+        indicators_to_extract.append(('turnover_rate', 'TurnoverRate'))
+    if config.get('features.technical_indicators.turnover_rate_f.enabled', False):  # 自由流通股换手率，默认关闭
+        indicators_to_extract.append(('turnover_rate_f', 'TurnoverRateFreeFloat'))
+    if config.get('features.technical_indicators.turnover_ma_short.enabled', True):
+        indicators_to_extract.append(('turnover_ma_5', 'Turnover_MA_5'))  # 5日移动平均
+    if config.get('features.technical_indicators.turnover_ma_long.enabled', True):
+        indicators_to_extract.append(('turnover_ma_20', 'Turnover_MA_20'))  # 20日移动平均
+    if config.get('features.technical_indicators.turnover_volatility.enabled', True):
+        indicators_to_extract.append(('turnover_volatility_20', 'Turnover_Volatility_20'))  # 20日波动率
+
 
     # 根据“模板”和窗口大小，生成最终的特征名称列表
     # 特征顺序为: [Day1_RSI, Day1_MACD, ..., Day2_RSI, Day2_MACD, ...]
@@ -81,22 +92,12 @@ def create_dataset(stock_data, window_size=10):
         price_today = stock_data.iloc[i + window_size]['close']
         price_future = stock_data.iloc[i + window_size + 2]['close']
         price_change = (price_future - price_today) / price_today
-        label = 1 if price_change > 0.05 else 0
+        label = 1 if price_change > 0.03 else 0
 
         X.append(features)
         y.append(label)
 
     return np.array(X), np.array(y), feature_names
-
-
-# 假设这是你的配置文件或全局变量，定义了各板块的代码前缀
-MARKET_PREFIXES = {
-    'sh_main': ['600', '601', '603', '605'],  # 沪市主板
-    'star': ['688'],  # 科创板
-    'sz_main': ['000', '001', '002', '003'],  # 深市主板
-    'gem': ['300'],  # 创业板
-    'bj': ['43', '83', '87', '88']  # 北交所
-}
 
 
 def load_all_data(data_path: str, market_types: Union[str, List[str]] = 'all') -> tuple:
@@ -112,6 +113,7 @@ def load_all_data(data_path: str, market_types: Union[str, List[str]] = 'all') -
         all_y (np.array): 标签数据
         feature_names (list): 特征名称列表
     """
+    market_prefixes = config.get('market_prefixes')
     all_X, all_y = [], []
     feature_names_list = []
     window_size = config.get('model.training.window_size')  # 从配置获取窗口大小
@@ -125,10 +127,10 @@ def load_all_data(data_path: str, market_types: Union[str, List[str]] = 'all') -
     else:
         if isinstance(market_types, str):
             market_types = [market_types]  # 转换为列表
-
+        prefixes = []
         selected_files = []
         for market in market_types:
-            prefixes = MARKET_PREFIXES.get(market, [])
+            prefixes.extend(market_prefixes[market])
             for file in stock_files:
                 code = os.path.splitext(file)[0]  # 获取不带后缀的文件名（股票代码）
                 for prefix in prefixes:
@@ -206,7 +208,7 @@ def train_lightgbm_model():
     train_ratio = config.get('model.training.train_ratio')
     val_ratio = config.get('model.training.val_ratio')
     processed_data_dir = config.get('data.processed_data_dir')
-    selected_markets = config.get('model.training.selected_markets', 'all')
+    selected_markets = config.get('model.selected_markets', 'all')
 
     # 加载数据（现在返回三个值）
     X, y, feature_names = load_all_data(processed_data_dir, market_types=selected_markets)

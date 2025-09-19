@@ -20,7 +20,7 @@ def main():
     print(f"数据时间范围: {start_date} 至 {end_date}")
 
     # 1. 获取数据
-    # main_data_collection()
+    main_data_collection()
 
     # 2. 训练模型
     train_lightgbm_model()
@@ -28,4 +28,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -12,10 +12,11 @@ data:
   tushare_token: "24af31ac5957f92c53bb1c6b13d95d7fab1e2bb7a50aee52d62e3344" # 替换为在Tushare官网获取的API Token
   start_date: "20250101"
   end_date: "20250918"
-  cache_dir: "./data" # 缓存根目录
+  cache_dir: "./data/cache" # 缓存根目录
   # 新增原始数据（raw）和处理后数据（processed）的目录配置
-  raw_data_dir: "./data/raw"    # 原始数据存放目录
+  raw_data_dir: "./data/raw-rmst"    # 原始数据存放目录
   processed_data_dir: "./data/processed" # 处理后的数据存放目录
+  cache_ttl: 360000
 
 # 特征工程配置
 features:
@@ -44,11 +45,26 @@ features:
       smooth1: 3          # K值平滑参数
       smooth2: 3          # D值平滑参数
       # KDJ的三个子项单独控制
-      k_enabled: true     # 是否使用K值
-      d_enabled: true     # 是否使用D值
-      j_enabled: true     # 是否使用J值
-
-
+      k_enabled: false     # 是否使用K值
+      d_enabled: false     # 是否使用D值
+      j_enabled: false     # 是否使用J值
+    # 新增换手率配置
+    turnover_rate:
+      enabled: true  # 是否启用普通换手率
+    turnover_rate_f:
+      enabled: false  # 是否启用自由流通股换手率，通常更准确但需要更高权限
+    turnover_ma_short:  # 新增配置
+      enabled: true
+    turnover_ma_long:   # 新增配置
+      enabled: true
+    turnover_volatility: # 新增配置
+      enabled: true
+    relative_turnover:   # 新增配置
+      enabled: false
+  turnover: # 换手率相关特征配置
+    ma_short_window: 5    # 短期移动平均窗口（日）
+    ma_long_window: 20    # 长期移动平均窗口（日）
+    volatility_window: 20 # 波动率计算窗口（日）
   window_sizes: [5, 10, 20]
   target:
     threshold: 0.05  # 5%涨幅阈值
@@ -87,9 +103,24 @@ model:
 #    'gem': [ '300' ],  # 创业板
 #    'bj': [ '43', '83', '87', '88' ]  # 北交所
 #}
-    selected_markets: ["sh_main", "sz_main"]  # 指定需要加载的市场类型列表
+  selected_markets: ["sh_main","sz_main"]  # 指定需要加载的市场类型列表
 
 # 推理配置
 inference:
   top_k: 5  # 输出前5只股票
-  min_confidence: 0.6  # 最低置信度阈值
+  min_confidence: 0.1  # 最低置信度阈值
+  model_file: "./outputs/trained_models/model_20250919_191720/model/model.txt" # 处理后的数据存放目录
+
+
+market_prefixes:
+  sh_main: ["600", "601", "603", "605"]  # 沪市主板
+  star: ["688"]                          # 科创板
+  sz_main: ["000", "001", "002", "003"]  # 深市主板
+  gem: ["300"]                           # 创业板
+  bj: ["43", "83", "87", "88"]           # 北交所
+
+
+data_processing:
+  filter_st_stocks: true  # 是否过滤ST/*ST股票
+  st_patterns: [ "ST", "*ST" ]  # 用于识别ST股票的模式列表
+
