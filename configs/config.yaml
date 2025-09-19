@@ -58,13 +58,19 @@ features:
 model:
   type: "lightgbm"
   params:
+    device: "gpu"
+    num_threads: 16
+    tree_learner: "data"  # 数据并行。也可尝试 'voting' 或 'feature'
+    max_bin: 63 # 默认255，减小此值可加速训练.控制直方图分箱数：降低 max_bin（如 63 或 127）可以大幅减少内存使用和计算量，但可能会轻微降低精度。这是速度与精度之间的一个权衡
     boosting_type: "gbdt"
     objective: "binary"
     num_leaves: 31
+    min_data_in_leaf: 20  #限制模型复杂度：适当减小 num_leaves（如 31 或 63），增加 min_data_in_leaf（如 20 或 50），这能防止过拟合并加速训练
     learning_rate: 0.05
-    feature_fraction: 0.8
-    bagging_fraction: 0.8
-    bagging_freq: 5
+    # 使用特征和数据采样：每次迭代中随机使用部分特征 (feature_fraction) 和部分数据 (bagging_fraction)，既能加速训练，又能防止过拟合
+    feature_fraction: 0.8 # 每次迭代使用80%的特征
+    bagging_fraction: 0.8 # 每次迭代使用80%的数据
+    bagging_freq: 5 # 每5次迭代执行一次bagging
   training:
     # 按时间划分数据集
     # 假设数据是按时间顺序的，前70%为训练集，中间15%为验证集，后15%为测试集
@@ -74,6 +80,14 @@ model:
     val_ratio: 0.15
     test_ratio: 0.15
     early_stopping_rounds: 50
+#    MARKET_PREFIXES = {
+#    'sh_main': [ '600', '601', '603', '605' ],  # 沪市主板
+#    'star': [ '688' ],  # 科创板
+#    'sz_main': [ '000', '001', '002', '003' ],  # 深市主板
+#    'gem': [ '300' ],  # 创业板
+#    'bj': [ '43', '83', '87', '88' ]  # 北交所
+#}
+    selected_markets: ["sh_main", "sz_main"]  # 指定需要加载的市场类型列表
 
 # 推理配置
 inference:

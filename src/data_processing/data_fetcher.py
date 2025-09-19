@@ -10,9 +10,6 @@ from src.utils.log_setup import setup_logger
 from src.data_processing.feature_engineer import calculate_technical_indicators
 from .data_manager import data_manager
 
-# 创建存储股票数据的目录
-os.makedirs('stock_data', exist_ok=True)
-
 # 创建模块专用日志记录器
 logger = setup_logger('data_fetcher')
 
