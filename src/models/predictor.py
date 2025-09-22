@@ -42,16 +42,16 @@ def predict_stock_up(model, stock_data):
             features.append(day_data['d'])
         if config.get('features.technical_indicators.kdj.j_enabled', True):
             features.append(day_data['j'])
-        if config.get('features.technical_indicators.turnover_rate.enabled', True):  # 新增换手率
-            features.append(('turnover_rate', 'TurnoverRate'))
-        if config.get('features.technical_indicators.turnover_rate_f.enabled', False):  # 自由流通股换手率，默认关闭
-            features.append(('turnover_rate_f', 'TurnoverRateFreeFloat'))
+        if config.get('features.technical_indicators.turnover_rate.enabled', True):
+            features.append(day_data['turnover_rate'])  # 直接添加换手率数值
+        if config.get('features.technical_indicators.turnover_rate_f.enabled', False):
+            features.append(day_data['turnover_rate_f'])  # 直接添加自由流通股换手率数值
         if config.get('features.technical_indicators.turnover_ma_short.enabled', True):
-            features.append(('turnover_ma_5', 'Turnover_MA_5'))  # 5日移动平均
+            features.append(day_data['turnover_ma_5'])  # 直接添加5日移动平均数值
         if config.get('features.technical_indicators.turnover_ma_long.enabled', True):
-            features.append(('turnover_ma_20', 'Turnover_MA_20'))  # 20日移动平均
+            features.append(day_data['turnover_ma_20'])  # 直接添加20日移动平均数值
         if config.get('features.technical_indicators.turnover_volatility.enabled', True):
-            features.append(('turnover_volatility_20', 'Turnover_Volatility_20'))  # 20日波动率
+            features.append(day_data['turnover_volatility_20'])  # 直接添加20日波动率数值
 
     # 转换为模型输入格式
     features_array = np.array(features).reshape(1, -1)
